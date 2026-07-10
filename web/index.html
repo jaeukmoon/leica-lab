@@ -3,34 +3,40 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>leica-lab</title>
+  <title>LEICA LAB</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
   <header class="topbar">
-    <div class="brand"><span class="reddot"></span>leica-lab</div>
-    <div class="controls">
-      <button id="btn-add" type="button">사진 추가</button>
-      <button id="btn-enhance" type="button" class="primary">자동 보정</button>
-      <span class="ctl-group">
-        <select id="preset-select" title="프리셋 선택">
-          <option value="">프리셋 선택</option>
-        </select>
-        <button id="btn-apply-preset" type="button">프리셋 적용</button>
-        <button id="btn-manage-presets" type="button">프리셋 관리</button>
-      </span>
-      <label class="strength" title="보정 강도">
-        강도
-        <input type="range" id="strength" min="0" max="100" value="50">
-        <span id="strength-val">50%</span>
-      </label>
+    <div class="brand">
+      <span class="reddot">Leica</span>
+      <span class="wordmark">LAB</span>
+    </div>
+    <div class="top-actions">
       <label class="check" title="라이카 워터마크 액자 포함">
-        <input type="checkbox" id="frame-check"> 라이카 액자
+        <input type="checkbox" id="frame-check"><span class="check-box"></span> 라이카 액자
       </label>
-      <button id="btn-download" type="button">전체 다운로드</button>
+      <button id="btn-download" type="button" class="ghost">전체 다운로드</button>
     </div>
   </header>
+
+  <div class="toolbar">
+    <button id="btn-add" type="button" class="ghost">사진 추가</button>
+    <button id="btn-enhance" type="button" class="primary">자동 보정</button>
+    <span class="ctl-group">
+      <select id="preset-select" title="프리셋 선택">
+        <option value="">프리셋 선택</option>
+      </select>
+      <button id="btn-apply-preset" type="button" class="ghost">프리셋 적용</button>
+      <button id="btn-manage-presets" type="button" class="ghost">프리셋 관리</button>
+    </span>
+    <label class="strength" title="보정 강도">
+      <span class="strength-label">강도</span>
+      <input type="range" id="strength" min="0" max="100" value="50">
+      <span id="strength-val">50%</span>
+    </label>
+  </div>
 
   <div id="progress" class="progress hidden">
     <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
@@ -38,11 +44,15 @@
   </div>
 
   <main>
-    <div id="empty" class="empty">사진을 이 창에 끌어다 놓거나 [사진 추가]를 누르세요</div>
+    <div id="empty" class="empty">
+      <span class="empty-dot"></span>
+      <p class="empty-title">사진을 이 창에 끌어다 놓으세요</p>
+      <p class="empty-sub">또는 상단의 [사진 추가]를 누르세요 &middot; JPG / PNG</p>
+    </div>
     <div id="grid" class="grid"></div>
   </main>
 
-  <div id="drop-overlay" class="drop-overlay hidden">사진을 놓으면 업로드됩니다</div>
+  <div id="drop-overlay" class="drop-overlay hidden"><span>사진을 놓으면 업로드됩니다</span></div>
 
   <!-- lightbox: before/after compare -->
   <div id="lightbox" class="modal hidden">
@@ -50,14 +60,14 @@
       <div class="lb-top">
         <span id="lb-name" class="lb-name"></span>
         <label class="check">
-          <input type="checkbox" id="lb-frame"> 라이카 액자
+          <input type="checkbox" id="lb-frame"><span class="check-box"></span> 라이카 액자
         </label>
         <button id="lb-close" type="button" class="icon-btn" title="닫기 (Esc)">&times;</button>
       </div>
       <div id="compare" class="compare">
         <img id="img-after" alt="보정 후" draggable="false">
         <img id="img-before" alt="보정 전" draggable="false">
-        <div id="compare-handle" class="compare-handle"><div class="handle-knob">&#9666;&#9656;</div></div>
+        <div id="compare-handle" class="compare-handle"><div class="handle-knob"></div></div>
         <span class="tag tag-before">보정 전</span>
         <span class="tag tag-after">보정 후</span>
       </div>
@@ -72,12 +82,12 @@
   <div id="preset-modal" class="modal hidden">
     <div class="modal-inner">
       <div class="modal-head">
-        <h2>프리셋 관리</h2>
+        <h2>프리셋</h2>
         <button id="pm-close" type="button" class="icon-btn" title="닫기 (Esc)">&times;</button>
       </div>
       <section class="pm-section">
-        <h3>새 프리셋 만들기</h3>
-        <div id="pm-drop" class="pm-drop">참조 사진 추가 — 클릭하거나 여기에 드롭</div>
+        <h3>새 프리셋</h3>
+        <div id="pm-drop" class="pm-drop">참조 사진 추가 &mdash; 클릭하거나 여기에 드롭</div>
         <div id="pm-refs" class="pm-refs"></div>
         <div class="pm-row">
           <input type="text" id="pm-name" placeholder="프리셋 이름" maxlength="60">
