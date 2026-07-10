@@ -283,16 +283,17 @@ each finished image increments `done` so the UI can poll progress.
 
 | Method | Path | Body / Query | Returns |
 |---|---|---|---|
-| POST | `/api/upload` | multipart `files[]` | `[{id, name, w, h, thumb}]` (id = uuid4 hex; original saved to data/uploads) |
-| GET  | `/api/images` | — | same list (session inventory, from data/uploads scan) |
+| POST | `/api/upload` | multipart `files[]` | `[{id, name, w, h, thumb}]` (id = uuid4 hex; original saved to data/uploads; per-file failures are skipped and logged, 400 only if all fail) |
+| GET  | `/api/images` | — | same list + `has_out` (whether an output exists, so the UI restores 완료 state after refresh) |
 | POST | `/api/enhance` | `{ids: [...], options: {...EnhanceOptions}}` | `{job_id}` |
 | POST | `/api/preset/create` | `{name, ref_ids: [...]}` | preset json (refs are previously uploaded ids) |
 | GET  | `/api/presets` | — | `[{id, name, created, thumb}]` |
 | DELETE | `/api/preset/{id}` | — | `{ok: true}` |
-| POST | `/api/preset/apply` | `{ids: [...], preset_id, strength}` | `{job_id}` |
+| POST | `/api/preset/apply` | `{ids: [...], preset_id, strength}` | `{job_id}` — chains on the enhanced output when one exists (자동 보정 → 프리셋), else the original |
 | GET  | `/api/job/{job_id}` | — | Job as JSON |
 | GET  | `/api/image/{id}` | `?v=orig\|out\|thumb\|out_thumb` | image file |
-| GET  | `/api/download` | `?ids=a,b,c` | zip of outputs (fall back to original if no output) |
+| GET  | `/api/download` | `?ids=a,b,c` | zip of outputs (fall back to original if no output); zip is built on disk, not in RAM |
+| POST | `/api/download` | `{ids, frame}` | same zip — POST body avoids the ~16 KB GET request-line limit for large batches |
 | GET  | `/` | — | web/index.html (StaticFiles mount for /static → web/) |
 
 CORS not needed (same origin). Port **8791**. Errors → JSON `{detail}` with proper status codes.

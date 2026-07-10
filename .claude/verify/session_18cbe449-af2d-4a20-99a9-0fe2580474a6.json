@@ -1,0 +1,93 @@
+{
+ "files": {
+  "C:\\Users\\user\\AppData\\Local\\Temp\\claude\\c--Users-user-Desktop-Github\\18cbe449-af2d-4a20-99a9-0fe2580474a6\\scratchpad\\verify_scunet.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T14:46:28"
+  },
+  "C:\\Users\\user\\AppData\\Local\\Temp\\claude\\c--Users-user-Desktop-Github\\18cbe449-af2d-4a20-99a9-0fe2580474a6\\scratchpad\\make_test_images.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T14:49:20"
+  },
+  "C:\\Users\\user\\Desktop\\Github\\leica-lab\\server\\jobs.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T14:56:42"
+  },
+  "C:\\Users\\user\\Desktop\\Github\\leica-lab\\server\\main.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T15:00:51"
+  },
+  "C:\\Users\\user\\Desktop\\Github\\leica-lab\\engine\\preset.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T15:10:23"
+  },
+  "C:\\Users\\user\\Desktop\\Github\\leica-lab\\engine\\denoise.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T15:08:35"
+  },
+  "C:\\Users\\user\\Desktop\\Github\\leica-lab\\engine\\tone.py": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "py_compile",
+     "status": "pass",
+     "stderr_tail": ""
+    }
+   ],
+   "ts": "2026-07-10T15:09:07"
+  },
+  "C:\\Users\\user\\Desktop\\Github\\leica-lab\\DESIGN.md": {
+   "overall": "pass",
+   "checks": [
+    {
+     "name": "md_frontmatter",
+     "status": "pass",
+     "stderr_tail": "no frontmatter (ok)"
+    }
+   ],
+   "ts": "2026-07-10T15:15:13"
+  }
+ },
+ "updated": "2026-07-10T15:15:13"
+}
