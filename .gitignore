@@ -9,3 +9,4 @@ presets/*.json
 presets/*_thumb.jpg
 *.bak
 .DS_Store
+.claude/
