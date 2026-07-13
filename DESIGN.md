@@ -1,13 +1,17 @@
 # leica-lab — Design Contract
 
 Personal AI photo retouching web app for Leica M JPGs. Local-only web app (FastAPI + vanilla JS).
-Two core features:
+Three core features:
 
 1. **Auto enhance**: exposure / contrast / highlights / shadows / white balance / denoise (low-light) /
    skin tone unification / skin smoothing — one click, batch. Must PRESERVE the Leica color character:
    luminance-first edits, gentle chroma, never full histogram equalization, no hue rotation except WB.
 2. **Preset (tone transfer)**: user uploads reference photo(s) with a desired look → fit a reusable
    preset → apply to a batch with a strength slider, consistent look across the batch.
+3. **Manual adjust**: Lightroom-style basic panel per photo — exposure / contrast / highlights /
+   shadows / whites / blacks / temp / tint / vibrance / saturation sliders with live preview.
+   Non-destructive within itself: sliders are ABSOLUTE values on a snapshotted base
+   (re-adjusting never compounds); an enhance/preset job resets the manual state.
 
 Target machines: Windows (GTX 1080 Ti, CUDA) and macOS (M-series, MPS). Python 3.11. Device auto-detect.
 
@@ -29,6 +33,7 @@ leica-lab/
     device.py             # torch device autodetect + lazy import
     analysis.py           # image statistics (luma percentiles, noise sigma, sat stats)
     tone.py               # auto exposure/contrast/highlight/shadow (adaptive tone curve)
+    adjust.py             # manual adjustments (Lightroom-style basic panel)
     wb.py                 # auto white balance
     denoise.py            # SCUNet (torch) tile-based + classical fallback
     face.py               # face detection + landmarks + skin mask (mediapipe, YuNet fallback)
@@ -41,7 +46,8 @@ leica-lab/
   web/
     index.html  app.js  style.css   # single page, no build step, no CDN
   presets/                # saved presets: <id>.json (+ <id>_thumb.jpg)
-  data/                   # runtime: uploads/<id>.jpg, outputs/<id>.jpg, thumbs/ (gitignored)
+  data/                   # runtime: uploads/<id>.jpg, outputs/<id>.jpg, thumbs/,
+                          #          adjust/<id>{.json,_base.jpg,_preview.jpg} (gitignored)
   tests/
     smoke.py              # e2e smoke on synthetic images (NOT pytest-named, plain script)
 ```
@@ -115,6 +121,58 @@ Algorithm (single composed monotone 1D curve on L of Lab, built with PCHIP over 
   the skin-hue range (Cr∈[135,175], Cb∈[80,125] in YCrCb approx) get ≤ 1/3 of the boost.
 - `strength` scales every adjustment linearly. Log: `{"exposure_ev": ..., "shadow_lift": ...,
   "highlight_comp": ..., "contrast": ..., "vibrance": ...}`.
+
+## engine/adjust.py — manual adjustments
+
+```python
+@dataclass
+class AdjustParams:          # UI units [-100, 100] each; 0 disables a control
+    exposure: float = 0.0    # +-2.0 EV (L*-domain gain + soft shoulder)
+    contrast: float = 0.0    # power S-curve around fixed pivot 0.45
+    highlights: float = 0.0  # bounded regional lift, white point pinned
+    shadows: float = 0.0     # bounded regional lift, black point pinned
+    whites: float = 0.0      # moves the white point (+-0.15)
+    blacks: float = 0.0      # moves the black point (+-0.15)
+    temp: float = 0.0        # R/B von Kries gains in linear light (+-0.25)
+    tint: float = 0.0        # G gain in linear light (+-0.20); + is magenta
+    vibrance: float = 0.0    # sat-weighted S change, skin-hue protected (1/3)
+    saturation: float = 0.0  # uniform S multiplier (-100 = grayscale, +100 = x1.6)
+
+def params_from_dict(raw: dict) -> AdjustParams   # unknown keys ignored, values clamped
+def manual_adjust(img: np.ndarray, params: AdjustParams) -> tuple[np.ndarray, dict]
+```
+- Processing order mirrors the auto pipeline: temp/tint in LINEAR light (wb.py's
+  de-gamma → gains → re-gamma), then ONE composed monotone curve on L of Lab
+  (dense-grid composition → control points → PCHIP — same machinery as tone.py),
+  then vibrance/saturation on HSV S with tone.py's skin-hue box. Manual edits
+  must be image-independent (no stats).
+- Curve stage order: shadows/highlights (unit-peak weights, peaks 0.25/0.75) →
+  whites/blacks (endpoint weights, w(end)=1) → exposure gain + soft shoulder →
+  contrast S-curve. Regional stages run FIRST on the identity ramp so exposure
+  can never empty their regions (no slider goes dead), and each stage keeps
+  |amplitude × max weight slope| < 1 so it is individually monotone — the whole
+  composition is monotone by construction; the control-point maximum.accumulate
+  is only a numerical safety net (a lost-monotonicity warning is logged).
+- All-zero params is a STRICT no-op (returns a copy, identity log).
+- Log: derived internal values `{"exposure_ev", "contrast", "highlights", "shadows",
+  "whites", "blacks", "gain_r", "gain_g", "gain_b", "vibrance", "saturation"}`.
+
+### Manual-adjust state (server-side, data/adjust/)
+
+- `data/adjust/<id>_base.jpg` — byte-copy snapshot of the base (output if it exists,
+  else the original) taken on FIRST preview/apply. Sliders are absolute values on
+  this base, so re-adjusting replaces instead of compounding.
+- `data/adjust/<id>_preview.jpg` — base downscaled to max side 1024 for live preview.
+- `data/adjust/<id>.json` — last APPLIED slider values (restores the panel on reopen).
+- `jobs.clear_adjust(id)` deletes all three after an enhance/preset job writes a new
+  output for the image: auto edits reset manual edits (manual fine-tune is last).
+  Preset jobs chain on `<id>_base.jpg` when it exists (the output is then a manual
+  render — the manual look must not get baked into the preset run).
+- Concurrency: `jobs.ADJUST_LOCK` serializes the state transitions — the worker's
+  `write_output` + `clear_adjust` pair, the endpoints' base snapshot/read, and the
+  apply's write + params persist (which re-checks the base still exists and answers
+  409 if a job reset it mid-render). `io_utils.save_jpeg` writes atomically
+  (unique tmp + replace) so concurrent readers never see a partial JPEG.
 
 ## engine/wb.py
 
@@ -290,6 +348,9 @@ each finished image increments `done` so the UI can poll progress.
 | GET  | `/api/presets` | — | `[{id, name, created, thumb}]` |
 | DELETE | `/api/preset/{id}` | — | `{ok: true}` |
 | POST | `/api/preset/apply` | `{ids: [...], preset_id, strength}` | `{job_id}` — chains on the enhanced output when one exists (자동 보정 → 프리셋), else the original |
+| GET  | `/api/adjust/{id}` | — | `{params: {...} \| null}` — last applied slider values |
+| POST | `/api/adjust/preview` | `{id, params}` | `image/jpeg` bytes — params rendered on the 1024px preview base (synchronous, for live sliders) |
+| POST | `/api/adjust/apply` | `{id, params}` | `{ok, out_url, log}` — full-res render of base+params → outputs/<id>.jpg (thumb + framed cache refreshed), params persisted |
 | GET  | `/api/job/{job_id}` | — | Job as JSON |
 | GET  | `/api/image/{id}` | `?v=orig\|out\|thumb\|out_thumb` | image file |
 | GET  | `/api/download` | `?ids=a,b,c` | zip of outputs (fall back to original if no output); zip is built on disk, not in RAM |
@@ -307,6 +368,12 @@ Single page, Korean UI labels:
   대기/처리중/완료). Progress bar during jobs (poll `/api/job/` every 700 ms).
 - Click a card → lightbox with a draggable **before/after slider** (two stacked `<img>`,
   clip-path on the top one; drag handle). Esc closes. Shows the edit log (small, collapsible).
+- Lightbox right side: **수동 보정 panel** — Light (노출/대비/하이라이트/섀도우/흰색 계열/검정 계열)
+  and Color (색온도/색조/생동감/채도) sliders, each −100..100. Slider input → debounced (150 ms)
+  `POST /api/adjust/preview` → blob into the after image (stale responses dropped by sequence
+  number). **[초기화]** zeroes the sliders; **[적용]** runs the full-res apply and updates the
+  card/thumb. Values restore from `GET /api/adjust/{id}` on reopen; a finished enhance/preset
+  job resets the panel (server cleared the state).
 - Preset manager modal: pick reference images (separate small uploader), name, [만들기];
   list existing presets with thumb + delete.
 - Keep it minimal & clean: system font stack, ~14px base, accent #d0a24f (Leica-ish brass).
@@ -338,3 +405,9 @@ macOS plain `pip install torch`. Engine works without torch (classical denoise f
 3. Fit a preset from (b), apply to (a) at strength 1.0 and 0.0 → assert strength 0 ≈ identity
    (max diff ≤ 2), strength 1 changes the histogram toward the ref.
 4. Round-trip a preset through save/load. Exit non-zero on any failure, print a result table.
+5. manual_adjust: all-zero params is an exact no-op (and never mutates input); exposure ±
+   moves p50 in the right direction; saturation −100 ≈ grayscale; temp +60 raises mean R and
+   lowers mean B; extreme params stay finite; the composed LUT stays monotone at slider
+   extremes with no endpoint crush (shadows −100 keeps blacks distinct, highlights +100
+   keeps whites distinct) and whites/highlights stay live under negative exposure;
+   log keys present + JSON-serializable.

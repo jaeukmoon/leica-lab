@@ -12,6 +12,13 @@
     frame: false,     // [라이카 액자] toggle — affects download + lightbox preview
     lightboxId: null,
     sliderPos: 0.5,   // before/after divider position 0..1
+    adjust: {         // manual adjust panel (lightbox)
+      params: {},     // current slider values {key: -100..100}
+      timer: null,    // preview debounce timer
+      seq: 0,         // preview request sequence (stale responses dropped)
+      url: null,      // objectURL of the last preview blob
+      applying: false, // full-res apply in flight (blocks batch jobs, like state.job)
+    },
   };
 
   const BADGE = { idle: '대기', processing: '처리중', done: '완료' };
@@ -44,6 +51,9 @@
     handle: $('#compare-handle'),
     lbLog: $('#lb-log'),
     lbLogPre: $('#lb-log-pre'),
+    adjSliders: $('#adjust-sliders'),
+    adjReset: $('#adj-reset'),
+    adjApply: $('#adj-apply'),
     presetModal: $('#preset-modal'),
     pmClose: $('#pm-close'),
     pmDrop: $('#pm-drop'),
@@ -234,7 +244,13 @@
         img.log = r.log || null;
         img.outStamp = Date.now();
         updateCard(img);
-        if (state.lightboxId === img.id) refreshLightbox();
+        if (state.lightboxId === img.id) {
+          // The job's new output replaced the adjust base (server cleared the
+          // stored slider values) — the panel must reset with it.
+          dropPreview();
+          setAdjustSliders(null);
+          refreshLightbox();
+        }
       }
     }
     if (job.status === 'done') finishJob(null);
@@ -265,7 +281,7 @@
 
   // ------------------------------------------------------------------ enhance / preset apply
   el.btnEnhance.addEventListener('click', async () => {
-    if (state.job) { toast('작업이 진행 중입니다'); return; }
+    if (state.job || state.adjust.applying) { toast('작업이 진행 중입니다'); return; }
     const ids = state.images.map((i) => i.id);
     if (!ids.length) { toast('사진을 먼저 추가하세요'); return; }
     const s = strengthValue();
@@ -282,7 +298,7 @@
   });
 
   el.btnApplyPreset.addEventListener('click', async () => {
-    if (state.job) { toast('작업이 진행 중입니다'); return; }
+    if (state.job || state.adjust.applying) { toast('작업이 진행 중입니다'); return; }
     const presetId = el.presetSelect.value;
     if (!presetId) { toast('프리셋을 선택하세요'); return; }
     const ids = state.images.map((i) => i.id);
@@ -324,7 +340,14 @@
     state.frame = v;
     el.frameCheck.checked = v;
     el.lbFrame.checked = v;
-    if (state.lightboxId) refreshLightbox();
+    if (state.lightboxId) {
+      // refreshLightbox replaces the after image, so an in-flight/pending
+      // preview must be dropped (or it would overwrite the framed view);
+      // unframing with unapplied sliders must re-render the preview instead.
+      dropPreview();
+      refreshLightbox();
+      if (!v && ADJUST_KEYS.some((k) => state.adjust.params[k])) schedulePreview();
+    }
   }
   el.frameCheck.addEventListener('change', () => setFrame(el.frameCheck.checked));
   el.lbFrame.addEventListener('change', () => setFrame(el.lbFrame.checked));
@@ -343,8 +366,16 @@
     el.lbName.textContent = img.name;
     el.lbFrame.checked = state.frame;
     setSliderPos(0.5);
+    dropPreview();
+    setAdjustSliders(null);
     refreshLightbox();
     el.lightbox.classList.remove('hidden');
+    // Restore previously applied slider values (absolute wrt the adjust base).
+    api('/api/adjust/' + id)
+      .then((r) => {
+        if (state.lightboxId === id && r && r.params) setAdjustSliders(r.params);
+      })
+      .catch(() => { /* panel simply starts at zero */ });
   }
 
   function refreshLightbox() {
@@ -363,6 +394,7 @@
 
   function closeLightbox() {
     state.lightboxId = null;
+    dropPreview();
     el.lightbox.classList.add('hidden');
   }
 
@@ -394,6 +426,151 @@
   });
   el.compare.addEventListener('pointerup', () => { dragging = false; });
   el.compare.addEventListener('pointercancel', () => { dragging = false; });
+
+  // ------------------------------------------------------------------ manual adjust panel
+  const ADJUST_GROUPS = [
+    { title: 'Light', items: [
+      { key: 'exposure', label: '노출' },
+      { key: 'contrast', label: '대비' },
+      { key: 'highlights', label: '하이라이트' },
+      { key: 'shadows', label: '섀도우' },
+      { key: 'whites', label: '흰색 계열' },
+      { key: 'blacks', label: '검정 계열' },
+    ] },
+    { title: 'Color', items: [
+      { key: 'temp', label: '색온도' },
+      { key: 'tint', label: '색조' },
+      { key: 'vibrance', label: '생동감' },
+      { key: 'saturation', label: '채도' },
+    ] },
+  ];
+  const ADJUST_KEYS = ADJUST_GROUPS.flatMap((g) => g.items.map((i) => i.key));
+
+  function zeroParams() {
+    const p = {};
+    for (const k of ADJUST_KEYS) p[k] = 0;
+    return p;
+  }
+
+  function buildAdjustPanel() {
+    el.adjSliders.textContent = '';
+    for (const group of ADJUST_GROUPS) {
+      const head = document.createElement('div');
+      head.className = 'ap-group';
+      head.textContent = group.title;
+      el.adjSliders.appendChild(head);
+      for (const item of group.items) {
+        const row = document.createElement('div');
+        row.className = 'ap-row';
+        const top = document.createElement('div');
+        top.className = 'ap-row-top';
+        const name = document.createElement('span');
+        name.className = 'ap-name';
+        name.textContent = item.label;
+        const val = document.createElement('span');
+        val.className = 'ap-val';
+        val.dataset.key = item.key;
+        val.textContent = '0';
+        top.appendChild(name);
+        top.appendChild(val);
+        const range = document.createElement('input');
+        range.type = 'range';
+        range.min = '-100';
+        range.max = '100';
+        range.value = '0';
+        range.dataset.key = item.key;
+        range.addEventListener('input', () => {
+          state.adjust.params[item.key] = Number(range.value);
+          val.textContent = range.value;
+          schedulePreview();
+        });
+        row.appendChild(top);
+        row.appendChild(range);
+        el.adjSliders.appendChild(row);
+      }
+    }
+  }
+
+  // params: stored values from the server, or null for all-zero.
+  function setAdjustSliders(params) {
+    state.adjust.params = { ...zeroParams(), ...(params || {}) };
+    for (const range of el.adjSliders.querySelectorAll('input[type="range"]')) {
+      range.value = String(state.adjust.params[range.dataset.key] || 0);
+    }
+    for (const val of el.adjSliders.querySelectorAll('.ap-val')) {
+      val.textContent = String(state.adjust.params[val.dataset.key] || 0);
+    }
+  }
+
+  // Cancel the pending/in-flight preview and release its blob URL.
+  function dropPreview() {
+    clearTimeout(state.adjust.timer);
+    state.adjust.timer = null;
+    state.adjust.seq++;
+    if (state.adjust.url) {
+      URL.revokeObjectURL(state.adjust.url);
+      state.adjust.url = null;
+    }
+  }
+
+  function schedulePreview() {
+    clearTimeout(state.adjust.timer);
+    state.adjust.timer = setTimeout(runPreview, 150);
+  }
+
+  async function runPreview() {
+    const id = state.lightboxId;
+    if (!id) return;
+    const seq = ++state.adjust.seq;
+    try {
+      const res = await fetch('/api/adjust/preview',
+        jsonReq({ id, params: state.adjust.params }));
+      if (!res.ok) throw new Error(res.status + ' ' + res.statusText);
+      const blob = await res.blob();
+      if (seq !== state.adjust.seq || state.lightboxId !== id) return; // stale
+      const url = URL.createObjectURL(blob);
+      if (state.adjust.url) URL.revokeObjectURL(state.adjust.url);
+      state.adjust.url = url;
+      el.imgAfter.src = url;
+    } catch (err) {
+      if (seq === state.adjust.seq) toast('미리보기 실패: ' + err.message);
+    }
+  }
+
+  el.adjApply.addEventListener('click', async () => {
+    const id = state.lightboxId;
+    if (!id) return;
+    if (state.job) { toast('작업이 진행 중입니다'); return; }
+    el.adjApply.disabled = true;
+    state.adjust.applying = true;
+    try {
+      const res = await api('/api/adjust/apply', jsonReq({ id, params: state.adjust.params }));
+      const img = byId(id);
+      if (img) {
+        img.status = 'done';
+        img.log = res.log || null;
+        img.outStamp = Date.now();
+        updateCard(img);
+      }
+      dropPreview();
+      refreshLightbox();
+      toast('수동 보정을 적용했습니다');
+    } catch (err) {
+      toast('적용 실패: ' + err.message);
+    } finally {
+      state.adjust.applying = false;
+      el.adjApply.disabled = false;
+    }
+  });
+
+  el.adjReset.addEventListener('click', () => {
+    // Already-zero sliders with no preview on screen: a true no-op (a preview
+    // would just swap the full-res view for a soft 1024px render).
+    const wasZero = ADJUST_KEYS.every((k) => !state.adjust.params[k]);
+    setAdjustSliders(null);
+    if (wasZero && !state.adjust.url) return;
+    schedulePreview();
+  });
 
   // ------------------------------------------------------------------ preset manager
   async function refreshPresets() {
@@ -570,6 +747,7 @@
   // ------------------------------------------------------------------ init
   async function init() {
     el.strengthVal.textContent = el.strength.value + '%';
+    buildAdjustPanel();
     try {
       const list = await api('/api/images');
       // has_out: previously enhanced photos must come back as 완료 after refresh,

@@ -5,6 +5,10 @@ Personal AI photo retouching web app for Leica M JPGs. Local-only (FastAPI + van
 - **Auto enhance**: exposure / contrast / highlights / shadows / white balance / low-light denoise
   (SCUNet) / skin tone unification / skin smoothing — one click, batch. Preserves Leica color character.
 - **Presets**: fit a reusable tone preset from reference photos, batch-apply with a strength slider.
+- **Manual adjust**: Lightroom-style basic panel per photo — exposure / contrast / highlights /
+  shadows / whites / blacks / temp / tint / vibrance / saturation sliders with live preview.
+  Sliders are absolute on a snapshotted base (re-adjusting never compounds); an auto
+  enhance/preset run resets manual edits.
 - **Leica frame export**: white border + bottom bar with camera model, shutter / aperture / ISO
   from EXIF and the red-dot badge.
 

@@ -28,6 +28,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
 
+from engine.adjust import AdjustParams, manual_adjust, params_from_dict
 from engine.analysis import ImageStats, compute_stats
 from engine.device import torch_available
 from engine.pipeline import EnhanceOptions, auto_enhance
@@ -37,6 +38,10 @@ H, W = 256, 384
 PERCENTILES = (1, 5, 25, 50, 75, 95, 99)
 LOG_KEYS = ("stats", "denoise", "wb", "tone", "skin")
 TONE_LOG_KEYS = ("exposure_ev", "shadow_lift", "highlight_comp", "contrast", "vibrance")
+ADJUST_LOG_KEYS = (
+    "exposure_ev", "contrast", "highlights", "shadows", "whites", "blacks",
+    "gain_r", "gain_g", "gain_b", "vibrance", "saturation",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -204,6 +209,79 @@ def main() -> int:
             assert len(loaded) == 1, f"expected 1 preset, got {len(loaded)}"
             assert loaded[0] == preset, "preset changed across save/load round trip"
 
+    def luma_p50(img: np.ndarray) -> float:
+        return compute_stats(img).luma_p[50]
+
+    def adjust_identity() -> None:
+        src = imgs["bright"]
+        before = src.copy()
+        out, log = manual_adjust(src, AdjustParams())
+        assert np.array_equal(out, src), "all-zero params is not an exact no-op"
+        assert out is not src, "no-op must still return a new array"
+        assert np.array_equal(src, before), "manual_adjust mutated its input"
+        for key in ADJUST_LOG_KEYS:
+            assert key in log, f"adjust log missing {key!r}: {sorted(log)}"
+        json.dumps(log)
+
+    def adjust_exposure() -> None:
+        p50 = luma_p50(imgs["dark"])
+        up, _ = manual_adjust(imgs["dark"], AdjustParams(exposure=50))
+        down, _ = manual_adjust(imgs["dark"], AdjustParams(exposure=-50))
+        assert luma_p50(up) > p50, "exposure +50 did not brighten"
+        assert luma_p50(down) < p50, "exposure -50 did not darken"
+
+    def adjust_saturation() -> None:
+        out, _ = manual_adjust(imgs["bright"], AdjustParams(saturation=-100))
+        sat = compute_stats(out).mean_sat
+        assert sat < 0.02, f"saturation -100 not grayscale (mean_sat={sat:.4f})"
+        boosted, _ = manual_adjust(imgs["bright"], AdjustParams(saturation=60))
+        assert compute_stats(boosted).mean_sat > compute_stats(imgs["bright"]).mean_sat, (
+            "saturation +60 did not increase mean saturation"
+        )
+
+    def adjust_temp() -> None:
+        out, _ = manual_adjust(imgs["bright"], AdjustParams(temp=60))
+        src = imgs["bright"].astype(np.float64)
+        dst = out.astype(np.float64)
+        assert dst[:, :, 2].mean() > src[:, :, 2].mean(), "temp +60 did not raise R"
+        assert dst[:, :, 0].mean() < src[:, :, 0].mean(), "temp +60 did not lower B"
+
+    def adjust_extreme() -> None:
+        params = params_from_dict({
+            "exposure": 100, "contrast": -100, "highlights": 100, "shadows": -100,
+            "whites": -100, "blacks": 100, "temp": -100, "tint": 100,
+            "vibrance": 100, "saturation": 100, "bogus": 999, "tone": "x",
+        })
+        out, log = manual_adjust(imgs["dark"], params)
+        assert out.dtype == np.uint8 and out.shape == imgs["dark"].shape
+        assert np.isfinite(out.astype(np.float32)).all(), "NaN/inf in output"
+        json.dumps(log)
+
+    def adjust_monotone_lut() -> None:
+        from engine.adjust import _build_curve
+        cases = (
+            {"shadows": -100}, {"shadows": 100}, {"highlights": 100}, {"highlights": -100},
+            {"exposure": -100, "whites": 100}, {"exposure": 100, "contrast": -100,
+             "highlights": 100, "shadows": -100, "whites": -100, "blacks": 100},
+        )
+        for kwargs in cases:
+            lut_x, lut_y, _ = _build_curve(params_from_dict(kwargs))
+            assert np.all(np.diff(lut_y) >= -1e-9), f"curve not monotone for {kwargs}"
+
+    def adjust_no_endpoint_crush() -> None:
+        from engine.adjust import _build_curve
+        lut_x, lut_y, _ = _build_curve(params_from_dict({"shadows": -100}))
+        assert np.all(lut_y[lut_x >= 0.05] > 0.0), "shadows -100 crushed blacks to 0"
+        lut_x, lut_y, _ = _build_curve(params_from_dict({"highlights": 100}))
+        assert np.all(lut_y[lut_x <= 0.95] < 1.0), "highlights +100 blew whites to 1"
+
+    def adjust_live_under_neg_exposure() -> None:
+        base, _ = manual_adjust(imgs["bright"], params_from_dict({"exposure": -60}))
+        for key in ("whites", "highlights"):
+            out, _ = manual_adjust(imgs["bright"],
+                                   params_from_dict({"exposure": -60, key: 100}))
+            assert not np.array_equal(base, out), f"{key} dead under negative exposure"
+
     steps: list[tuple[str, Callable[[], None]]] = [
         ("stats: dark noisy", lambda: check_stats("dark")),
         ("stats: bright", lambda: check_stats("bright")),
@@ -219,6 +297,14 @@ def main() -> int:
         ("preset: strength 0 == identity", preset_strength0),
         ("preset: strength 1 toward ref", preset_strength1),
         ("preset: save/load round trip", preset_roundtrip),
+        ("adjust: all-zero == exact no-op", adjust_identity),
+        ("adjust: exposure moves p50", adjust_exposure),
+        ("adjust: saturation -100 == grayscale", adjust_saturation),
+        ("adjust: temp +60 warms", adjust_temp),
+        ("adjust: extreme params stay finite", adjust_extreme),
+        ("adjust: LUT monotone at slider extremes", adjust_monotone_lut),
+        ("adjust: no black/white endpoint crush", adjust_no_endpoint_crush),
+        ("adjust: whites/highlights live at low EV", adjust_live_under_neg_exposure),
     ]
 
     results = run_steps(steps)

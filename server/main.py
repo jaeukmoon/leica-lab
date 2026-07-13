@@ -7,10 +7,12 @@ handlers so the server starts even when a heavy dependency is broken.
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import logging
 import re
+import shutil
 import threading
 import uuid
 import zipfile
@@ -18,13 +20,15 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from server import jobs
 from server.jobs import (
+    ADJUST_DIR,
+    ADJUST_LOCK,
     DATA_DIR,
     OUTPUTS_DIR,
     PRESETS_DIR,
@@ -42,8 +46,9 @@ _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 
 app = FastAPI(title="leica-lab")
 
-# Startup: runtime directories (DESIGN: data/uploads, data/outputs, data/thumbs, presets/).
-for _d in (UPLOADS_DIR, OUTPUTS_DIR, THUMBS_DIR, PRESETS_DIR):
+# Startup: runtime directories (DESIGN: data/uploads, data/outputs, data/thumbs,
+# data/adjust, presets/).
+for _d in (UPLOADS_DIR, OUTPUTS_DIR, THUMBS_DIR, ADJUST_DIR, PRESETS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 store = JobStore()
@@ -73,6 +78,11 @@ class PresetApplyRequest(BaseModel):
 class DownloadRequest(BaseModel):
     ids: list[str]
     frame: bool = False
+
+
+class AdjustRequest(BaseModel):
+    id: str
+    params: dict[str, float] = Field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -212,7 +222,7 @@ def _ensure_framed(image_id: str) -> Path:
     base_path = out_path if out_path.exists() else src
     try:
         # mtime check, not bare exists(): on Windows the stale-cache unlink in
-        # jobs._write_output can fail while the framed file is open (FileResponse
+        # jobs.write_output can fail while the framed file is open (FileResponse
         # streaming, AV scan), which would otherwise pin the pre-edit frame forever.
         if cache.exists() and cache.stat().st_mtime >= base_path.stat().st_mtime:
             return cache
@@ -233,6 +243,53 @@ def _ensure_framed(image_id: str) -> Path:
         logger.exception("framed render failed for %s", image_id)
         raise HTTPException(status_code=500, detail=f"frame render failed: {exc}") from exc
     return cache
+
+
+_PREVIEW_MAX_SIDE = 1024
+
+
+def _ensure_adjust_base(image_id: str) -> tuple[Path, Path]:
+    """Snapshot the manual-adjust base (current output, else the original) and
+    a downscaled preview copy; return (base_path, preview_path)
+    (call while holding jobs.ADJUST_LOCK — it excludes jobs.clear_adjust, so a
+    finishing enhance/preset job cannot interleave with the snapshot).
+
+    Slider values are ABSOLUTE relative to this base (re-adjusting never
+    compounds), so the snapshot is captured once and only refreshed after
+    jobs.clear_adjust() removed it (i.e. after an enhance/preset job)."""
+    src = UPLOADS_DIR / f"{image_id}.jpg"
+    if not src.exists():
+        raise HTTPException(status_code=404, detail=f"image not found: {image_id}")
+    base = ADJUST_DIR / f"{image_id}_base.jpg"
+    preview = ADJUST_DIR / f"{image_id}_preview.jpg"
+    if not base.exists():
+        out_path = OUTPUTS_DIR / f"{image_id}.jpg"
+        tmp = base.with_name(f"{image_id}_base.jpg.tmp")
+        shutil.copy2(out_path if out_path.exists() else src, tmp)
+        tmp.replace(base)
+    if not preview.exists():
+        try:
+            from engine import io_utils  # lazy
+        except Exception as exc:
+            raise HTTPException(status_code=500,
+                                detail=f"engine unavailable: {exc}") from exc
+        img = io_utils.load_image(base)
+        io_utils.save_jpeg(io_utils.make_thumb(img, max_side=_PREVIEW_MAX_SIDE),
+                           preview, quality=92)
+    return base, preview
+
+
+def _read_adjust_params(image_id: str) -> dict[str, Any] | None:
+    """Stored slider values for an image, or None if never applied."""
+    path = ADJUST_DIR / f"{image_id}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except FileNotFoundError:
+        return None
+    except Exception:
+        logger.exception("adjust params unreadable: %s", image_id)
+        return None
 
 
 def _arcname(idx: dict[str, Any], image_id: str, framed: bool, used: set[str]) -> str:
@@ -393,6 +450,71 @@ def preset_apply(req: PresetApplyRequest) -> dict[str, str]:
     preset = _load_preset(req.preset_id)
     job = jobs.submit_preset(store, ids, preset, req.strength)
     return {"job_id": job.id}
+
+
+@app.get("/api/adjust/{image_id}")
+def adjust_get(image_id: str) -> dict[str, Any]:
+    _check_id(image_id)
+    return {"params": _read_adjust_params(image_id)}
+
+
+@app.post("/api/adjust/preview")
+def adjust_preview(req: AdjustRequest) -> Response:
+    """Fast slider feedback: render the params on the downscaled base copy."""
+    _require_uploads([req.id])
+    try:
+        import cv2  # lazy
+        from engine import adjust, io_utils
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"engine unavailable: {exc}") from exc
+    # Snapshot + read under the lock: a finishing job's clear_adjust must not
+    # delete the preview copy between the two.
+    with ADJUST_LOCK:
+        _base, preview = _ensure_adjust_base(req.id)
+        img = io_utils.load_image(preview)
+    out, _log = adjust.manual_adjust(img, adjust.params_from_dict(req.params))
+    ok, buf = cv2.imencode(".jpg", out, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+    if not ok:
+        raise HTTPException(status_code=500, detail="preview encode failed")
+    return Response(content=buf.tobytes(), media_type="image/jpeg")
+
+
+@app.post("/api/adjust/apply")
+def adjust_apply(req: AdjustRequest) -> dict[str, Any]:
+    """Full-resolution render of the params on the base -> data/outputs/<id>.jpg."""
+    _require_uploads([req.id])
+    try:
+        from engine import adjust, io_utils
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"engine unavailable: {exc}") from exc
+    params = adjust.params_from_dict(req.params)
+    try:
+        with ADJUST_LOCK:
+            base, _preview = _ensure_adjust_base(req.id)
+            img = io_utils.load_image(base)
+        out, log = adjust.manual_adjust(img, params)  # full-res render, unlocked
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("adjust apply failed for %s", req.id)
+        raise HTTPException(status_code=500, detail=f"adjust failed: {exc}") from exc
+    with ADJUST_LOCK:
+        # An enhance/preset job may have finished during the render and reset
+        # the manual state; its fresh output must win over this stale render.
+        if not base.exists():
+            raise HTTPException(status_code=409,
+                                detail="adjust base was reset by a job; re-adjust")
+        try:
+            jobs.write_output(req.id, out, UPLOADS_DIR / f"{req.id}.jpg")
+        except Exception as exc:
+            logger.exception("adjust write failed for %s", req.id)
+            raise HTTPException(status_code=500, detail=f"adjust failed: {exc}") from exc
+        # Persist the canonical slider values (atomic) so the panel restores on reopen.
+        path = ADJUST_DIR / f"{req.id}.json"
+        tmp = path.with_name(f"{req.id}.json.tmp")
+        tmp.write_text(json.dumps(dataclasses.asdict(params)), encoding="utf-8")
+        tmp.replace(path)
+    return {"ok": True, "out_url": f"/api/image/{req.id}?v=out", "log": log}
 
 
 @app.get("/api/job/{job_id}")

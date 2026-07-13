@@ -27,11 +27,17 @@ DATA_DIR = ROOT_DIR / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
 OUTPUTS_DIR = DATA_DIR / "outputs"
 THUMBS_DIR = DATA_DIR / "thumbs"
+ADJUST_DIR = DATA_DIR / "adjust"
 PRESETS_DIR = ROOT_DIR / "presets"
 WEB_DIR = ROOT_DIR / "web"
 
 # Single worker: serializes GPU access across jobs and across images.
 _EXECUTOR = ThreadPoolExecutor(max_workers=1)
+
+# Guards the manual-adjust state files (data/adjust/*) and output writes against
+# each other: a finishing job (write_output + clear_adjust) must never interleave
+# with the adjust endpoints' base snapshot / apply in server/main.py.
+ADJUST_LOCK = threading.Lock()
 
 
 @dataclass
@@ -147,7 +153,9 @@ def _run_enhance(store: JobStore, job_id: str, ids: list[str], options: dict[str
             try:
                 img, src = _load_upload(image_id)
                 out, log = auto_enhance(img, opts)
-                _write_output(image_id, out, src)
+                with ADJUST_LOCK:
+                    write_output(image_id, out, src)
+                    clear_adjust(image_id)
                 store.add_result(job_id, {
                     "id": image_id,
                     "out_url": f"/api/image/{image_id}?v=out",
@@ -177,7 +185,9 @@ def _run_preset(
             try:
                 img, src = _load_chain_source(image_id)
                 out = apply_preset_to_image(img, preset, strength)
-                _write_output(image_id, out, src)
+                with ADJUST_LOCK:
+                    write_output(image_id, out, src)
+                    clear_adjust(image_id)
                 store.add_result(job_id, {
                     "id": image_id,
                     "out_url": f"/api/image/{image_id}?v=out",
@@ -208,18 +218,41 @@ def _load_upload(image_id: str) -> tuple["np.ndarray", Path]:
 def _load_chain_source(image_id: str) -> tuple["np.ndarray", Path]:
     """Preset jobs chain on top of an existing enhanced output when present,
     so 자동 보정 -> 프리셋 keeps the denoise/skin work instead of discarding it.
-    EXIF still comes from the original upload (second tuple element)."""
+    EXIF still comes from the original upload (second tuple element).
+
+    When manual-adjust state exists, the output IS a manual render; chain on
+    the pre-manual base snapshot instead, so "auto edits reset manual edits"
+    holds pixel-wise (the manual look must not get baked into the preset run)."""
     from engine.io_utils import load_image
 
     src = UPLOADS_DIR / f"{image_id}.jpg"
     if not src.exists():
         raise FileNotFoundError(f"upload not found: {image_id}")
+    base = ADJUST_DIR / f"{image_id}_base.jpg"
     out = OUTPUTS_DIR / f"{image_id}.jpg"
-    return load_image(out if out.exists() else src), src
+    path = base if base.exists() else out if out.exists() else src
+    return load_image(path), src
 
 
-def _write_output(image_id: str, img: "np.ndarray", src: Path) -> None:
-    """Save output jpg (EXIF copied from src) + output thumb; invalidate framed cache."""
+def clear_adjust(image_id: str) -> None:
+    """Drop the manual-adjust state (params/base/preview) for an image
+    (call while holding ADJUST_LOCK).
+
+    Enhance/preset jobs call this after writing their output: the new output
+    replaces the manual-adjust base, so stored slider values are stale —
+    auto edits reset manual edits (manual fine-tune is the last step)."""
+    for suffix in (".json", "_base.jpg", "_preview.jpg"):
+        path = ADJUST_DIR / f"{image_id}{suffix}"
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("could not delete adjust state: %s", path)
+
+
+def write_output(image_id: str, img: "np.ndarray", src: Path) -> None:
+    """Save output jpg (EXIF copied from src) + output thumb; invalidate framed cache.
+
+    Public: the manual-adjust apply endpoint (server/main.py) reuses it."""
     from engine.io_utils import make_thumb, save_jpeg
 
     save_jpeg(img, OUTPUTS_DIR / f"{image_id}.jpg", src_path=src, quality=95)

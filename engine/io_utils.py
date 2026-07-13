@@ -7,6 +7,7 @@ All functions return new arrays and never mutate their input.
 from __future__ import annotations
 
 import logging
+import uuid
 from pathlib import Path
 
 import cv2
@@ -54,15 +55,26 @@ def save_jpeg(
 
     If ``src_path`` is given, its EXIF is copied over (via piexif) with the
     Orientation tag stripped, since orientation was already applied at load.
+
+    The write is atomic (unique tmp + replace): outputs can have concurrent
+    readers and writers (job worker vs manual-adjust apply), and a partially
+    written JPEG must never be visible under the final path.
     """
     # BGR -> RGB for PIL
     rgb = np.ascontiguousarray(img[:, :, ::-1])
     pil = Image.fromarray(rgb, mode="RGB")
     exif_bytes = _exif_bytes_without_orientation(src_path) if src_path is not None else None
-    if exif_bytes is not None:
-        pil.save(str(path), format="JPEG", quality=quality, exif=exif_bytes)
-    else:
-        pil.save(str(path), format="JPEG", quality=quality)
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        if exif_bytes is not None:
+            pil.save(str(tmp), format="JPEG", quality=quality, exif=exif_bytes)
+        else:
+            pil.save(str(tmp), format="JPEG", quality=quality)
+        tmp.replace(path)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def make_thumb(img: np.ndarray, max_side: int = 480) -> np.ndarray:

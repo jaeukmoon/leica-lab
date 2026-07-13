@@ -64,12 +64,22 @@
         </label>
         <button id="lb-close" type="button" class="icon-btn" title="닫기 (Esc)">&times;</button>
       </div>
-      <div id="compare" class="compare">
-        <img id="img-after" alt="보정 후" draggable="false">
-        <img id="img-before" alt="보정 전" draggable="false">
-        <div id="compare-handle" class="compare-handle"><div class="handle-knob"></div></div>
-        <span class="tag tag-before">보정 전</span>
-        <span class="tag tag-after">보정 후</span>
+      <div class="lb-body">
+        <div id="compare" class="compare">
+          <img id="img-after" alt="보정 후" draggable="false">
+          <img id="img-before" alt="보정 전" draggable="false">
+          <div id="compare-handle" class="compare-handle"><div class="handle-knob"></div></div>
+          <span class="tag tag-before">보정 전</span>
+          <span class="tag tag-after">보정 후</span>
+        </div>
+        <aside class="adjust-panel">
+          <div class="ap-head">수동 보정</div>
+          <div id="adjust-sliders" class="ap-sliders"></div>
+          <div class="ap-actions">
+            <button id="adj-reset" type="button">초기화</button>
+            <button id="adj-apply" type="button" class="primary">적용</button>
+          </div>
+        </aside>
       </div>
       <details id="lb-log" class="lb-log">
         <summary>보정 내역</summary>
