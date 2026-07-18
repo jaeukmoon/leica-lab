@@ -14,28 +14,63 @@
       <span class="wordmark">LAB</span>
     </div>
     <div class="top-actions">
-      <label class="check" title="라이카 워터마크 액자 포함">
+      <label class="check" title="내보내기 기본값: 라이카 워터마크 액자">
         <input type="checkbox" id="frame-check"><span class="check-box"></span> 라이카 액자
       </label>
-      <button id="btn-download" type="button" class="ghost">전체 다운로드</button>
+      <button id="btn-download" type="button" class="ghost">다운로드</button>
     </div>
   </header>
 
   <div class="toolbar">
     <button id="btn-add" type="button" class="ghost">사진 추가</button>
-    <button id="btn-enhance" type="button" class="primary">자동 보정</button>
+    <span class="ctl-group">
+      <button id="btn-enhance" type="button" class="primary">자동 보정</button>
+      <label class="check" title="자동 톤 보정"><input type="checkbox" id="opt-tone" checked><span class="check-box"></span> 톤</label>
+      <label class="check" title="자동 화이트밸런스"><input type="checkbox" id="opt-wb" checked><span class="check-box"></span> WB</label>
+      <label class="check" title="노이즈 제거"><input type="checkbox" id="opt-denoise" checked><span class="check-box"></span> 노이즈</label>
+      <label class="check" title="피부 보정 (스무딩+톤 통일)"><input type="checkbox" id="opt-skin" checked><span class="check-box"></span> 피부</label>
+      <label class="strength" title="자동 보정 강도">
+        <span class="strength-label">강도</span>
+        <input type="range" id="strength" min="0" max="100" value="100">
+        <span id="strength-val">100%</span>
+      </label>
+    </span>
     <span class="ctl-group">
       <select id="preset-select" title="프리셋 선택">
         <option value="">프리셋 선택</option>
       </select>
       <button id="btn-apply-preset" type="button" class="ghost">프리셋 적용</button>
       <button id="btn-manage-presets" type="button" class="ghost">프리셋 관리</button>
+      <label class="strength" title="프리셋 강도">
+        <span class="strength-label">강도</span>
+        <input type="range" id="strength-preset" min="0" max="100" value="50">
+        <span id="strength-preset-val">50%</span>
+      </label>
     </span>
-    <label class="strength" title="보정 강도">
-      <span class="strength-label">강도</span>
-      <input type="range" id="strength" min="0" max="100" value="50">
-      <span id="strength-val">50%</span>
-    </label>
+  </div>
+
+  <div class="selbar">
+    <button id="btn-select-all" type="button" class="ghost">전체 선택</button>
+    <button id="btn-select-none" type="button" class="ghost hidden">선택 해제</button>
+    <span id="sel-count" class="sel-count"></span>
+    <button id="btn-del-selected" type="button" class="danger hidden">선택 삭제</button>
+    <button id="btn-sync-selected" type="button" class="ghost hidden" title="복사한 수동 보정을 선택한 사진에 일괄 적용">보정 동기화</button>
+    <span class="selbar-right ctl-group">
+      <select id="filter-flag" title="플래그 필터">
+        <option value="all">전체</option>
+        <option value="pick">픽만</option>
+        <option value="norej">제외 숨김</option>
+        <option value="reject">제외만</option>
+      </select>
+      <select id="filter-rating" title="별점 필터">
+        <option value="0">별점 전체</option>
+        <option value="1">★ 1+</option>
+        <option value="2">★ 2+</option>
+        <option value="3">★ 3+</option>
+        <option value="4">★ 4+</option>
+        <option value="5">★ 5</option>
+      </select>
+    </span>
   </div>
 
   <div id="progress" class="progress hidden">
@@ -54,27 +89,78 @@
 
   <div id="drop-overlay" class="drop-overlay hidden"><span>사진을 놓으면 업로드됩니다</span></div>
 
-  <!-- lightbox: before/after compare -->
+  <!-- lightbox: before/after compare + manual adjust -->
   <div id="lightbox" class="modal hidden">
     <div class="lightbox-inner">
       <div class="lb-top">
         <span id="lb-name" class="lb-name"></span>
-        <label class="check">
+        <span id="lb-exif" class="lb-exif"></span>
+        <label class="check" title="이 사진을 라이카 액자로 내보내기 + 미리보기">
           <input type="checkbox" id="lb-frame"><span class="check-box"></span> 라이카 액자
         </label>
         <button id="lb-close" type="button" class="icon-btn" title="닫기 (Esc)">&times;</button>
       </div>
+      <div class="lb-tools">
+        <button id="lb-prev" type="button" class="icon-btn" title="이전 사진 (←)">&#8249;</button>
+        <button id="lb-next" type="button" class="icon-btn" title="다음 사진 (→)">&#8250;</button>
+        <span class="lb-sep"></span>
+        <span id="lb-stars" class="lb-stars" title="별점 (키 0–5)"></span>
+        <button id="lb-pick" type="button" class="flag-btn" title="픽 (P)">P</button>
+        <button id="lb-reject" type="button" class="flag-btn" title="제외 (X)">X</button>
+        <span class="lb-spacer"></span>
+        <span id="lb-zoom" class="lb-zoom hidden">100%</span>
+        <button id="lb-eyedrop" type="button" class="tool-btn" title="WB 스포이드 — 중립(회색)인 지점을 클릭 (W)">스포이드</button>
+        <button id="lb-clip" type="button" class="tool-btn" title="클리핑 경고 표시 (J)">클리핑</button>
+        <button id="lb-crop" type="button" class="tool-btn" title="자르기 / 회전 / 수평 (C)">자르기</button>
+      </div>
+      <div id="crop-bar" class="crop-bar hidden">
+        <select id="crop-aspect" title="비율">
+          <option value="free">자유</option>
+          <option value="orig">원본 비율</option>
+          <option value="1:1">1:1</option>
+          <option value="3:2">3:2</option>
+          <option value="2:3">2:3</option>
+          <option value="4:5">4:5</option>
+          <option value="16:9">16:9</option>
+          <option value="9:16">9:16</option>
+        </select>
+        <button id="crop-rl" type="button" class="ghost" title="왼쪽으로 90° 회전">&#8634; 90&deg;</button>
+        <button id="crop-rr" type="button" class="ghost" title="오른쪽으로 90° 회전">&#8635; 90&deg;</button>
+        <label class="strength crop-angle" title="수평 (기울기 보정)">
+          <span class="strength-label">수평</span>
+          <input type="range" id="crop-angle" min="-15" max="15" value="0" step="0.5">
+          <span id="crop-angle-val">0&deg;</span>
+        </label>
+        <button id="crop-reset" type="button" class="ghost">초기화</button>
+        <span class="lb-spacer"></span>
+        <button id="crop-cancel" type="button" class="ghost">취소</button>
+        <button id="crop-ok" type="button" class="primary">완료</button>
+      </div>
       <div class="lb-body">
         <div id="compare" class="compare">
-          <img id="img-after" alt="보정 후" draggable="false">
-          <img id="img-before" alt="보정 전" draggable="false">
+          <div id="zoom-wrap" class="zoom-wrap">
+            <img id="img-after" alt="보정 후" draggable="false">
+            <img id="img-before" alt="보정 전" draggable="false">
+            <canvas id="clip-overlay" class="clip-overlay hidden"></canvas>
+          </div>
           <div id="compare-handle" class="compare-handle"><div class="handle-knob"></div></div>
           <span class="tag tag-before">보정 전</span>
           <span class="tag tag-after">보정 후</span>
+          <div id="crop-box" class="crop-box hidden">
+            <span class="ch ch-nw" data-h="nw"></span><span class="ch ch-n" data-h="n"></span>
+            <span class="ch ch-ne" data-h="ne"></span><span class="ch ch-e" data-h="e"></span>
+            <span class="ch ch-se" data-h="se"></span><span class="ch ch-s" data-h="s"></span>
+            <span class="ch ch-sw" data-h="sw"></span><span class="ch ch-w" data-h="w"></span>
+          </div>
         </div>
         <aside class="adjust-panel">
           <div class="ap-head">수동 보정</div>
+          <canvas id="histo" class="histo" width="232" height="64" title="히스토그램 (좌하: 섀도 클리핑 · 우상: 하이라이트 클리핑)"></canvas>
           <div id="adjust-sliders" class="ap-sliders"></div>
+          <div class="ap-actions ap-actions-sub">
+            <button id="adj-copy" type="button" title="현재 보정값 복사">복사</button>
+            <button id="adj-paste" type="button" title="복사한 보정값 붙여넣기">붙여넣기</button>
+          </div>
           <div class="ap-actions">
             <button id="adj-reset" type="button">초기화</button>
             <button id="adj-apply" type="button" class="primary">적용</button>
@@ -109,6 +195,56 @@
         <ul id="pm-list" class="pm-list"></ul>
         <div id="pm-list-empty" class="pm-list-empty hidden">저장된 프리셋이 없습니다</div>
       </section>
+    </div>
+  </div>
+
+  <!-- export options modal -->
+  <div id="export-modal" class="modal hidden">
+    <div class="modal-inner">
+      <div class="modal-head">
+        <h2>다운로드</h2>
+        <button id="ex-close" type="button" class="icon-btn" title="닫기 (Esc)">&times;</button>
+      </div>
+      <section class="pm-section">
+        <h3>대상</h3>
+        <div class="ex-row">
+          <label class="check"><input type="radio" name="ex-target" id="ex-target-sel" value="sel"><span class="check-box"></span> <span id="ex-sel-label">선택한 사진</span></label>
+          <label class="check"><input type="radio" name="ex-target" id="ex-target-all" value="all" checked><span class="check-box"></span> <span id="ex-all-label">전체</span></label>
+        </div>
+      </section>
+      <section class="pm-section">
+        <h3>옵션</h3>
+        <div class="ex-row">
+          <label class="ex-field">품질
+            <select id="ex-quality">
+              <option value="100">100</option>
+              <option value="95" selected>95</option>
+              <option value="90">90</option>
+              <option value="85">85</option>
+              <option value="80">80</option>
+            </select>
+          </label>
+          <label class="ex-field">긴 변
+            <select id="ex-size">
+              <option value="0" selected>원본</option>
+              <option value="4096">4096px</option>
+              <option value="2560">2560px</option>
+              <option value="2048">2048px</option>
+              <option value="1080">1080px</option>
+            </select>
+          </label>
+          <label class="ex-field">라이카 액자
+            <select id="ex-frame">
+              <option value="none">없음</option>
+              <option value="all">전체 적용</option>
+              <option value="per">사진별 설정</option>
+            </select>
+          </label>
+        </div>
+      </section>
+      <div class="pm-row">
+        <button id="ex-go" type="button" class="primary">다운로드</button>
+      </div>
     </div>
   </div>
 

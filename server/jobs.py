@@ -241,7 +241,7 @@ def clear_adjust(image_id: str) -> None:
     Enhance/preset jobs call this after writing their output: the new output
     replaces the manual-adjust base, so stored slider values are stale —
     auto edits reset manual edits (manual fine-tune is the last step)."""
-    for suffix in (".json", "_base.jpg", "_preview.jpg"):
+    for suffix in (".json", "_base.jpg", "_preview.jpg", "_origprev.jpg", "_origgeom.jpg"):
         path = ADJUST_DIR / f"{image_id}{suffix}"
         try:
             path.unlink(missing_ok=True)

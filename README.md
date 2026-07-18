@@ -6,11 +6,16 @@ Personal AI photo retouching web app for Leica M JPGs. Local-only (FastAPI + van
   (SCUNet) / skin tone unification / skin smoothing — one click, batch. Preserves Leica color character.
 - **Presets**: fit a reusable tone preset from reference photos, batch-apply with a strength slider.
 - **Manual adjust**: Lightroom-style basic panel per photo — exposure / contrast / highlights /
-  shadows / whites / blacks / temp / tint / vibrance / saturation sliders with live preview.
+  shadows / whites / blacks / temp / tint / vibrance / saturation + finishing (sharpen / grain /
+  vignette) sliders with live preview, WB eyedropper, and crop / 90° rotate / straighten.
   Sliders are absolute on a snapshotted base (re-adjusting never compounds); an auto
   enhance/preset run resets manual edits.
+- **Editing workflow**: selection (checkbox / Shift / Ctrl) so batch actions can target a subset,
+  star ratings + pick/reject culling with filters, per-photo delete, keyboard-driven lightbox
+  (←/→, `\` compare, 0–5, P/X, J clipping, C crop, zoom+pan), histogram, settings copy-paste +
+  batch sync, per-stage auto-enhance toggles.
 - **Leica frame export**: white border + bottom bar with camera model, shutter / aperture / ISO
-  from EXIF and the red-dot badge.
+  from EXIF and the red-dot badge. Export dialog: quality, long-edge resize, per-photo frame.
 
 ## Setup
 
@@ -31,6 +36,7 @@ Model weights (SCUNet, YuNet) download automatically on first use into `models/`
 ```
 run.bat        # Windows
 ./run.sh       # macOS/Linux
+run.bat lan    # expose on the local network (phone/tablet), same for ./run.sh lan
 ```
 
 Open http://localhost:8791

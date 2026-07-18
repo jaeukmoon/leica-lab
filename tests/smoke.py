@@ -28,7 +28,17 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import numpy as np
 
-from engine.adjust import AdjustParams, manual_adjust, params_from_dict
+from engine.adjust import (
+    AdjustParams,
+    GeomParams,
+    apply_geometry,
+    geom_from_dict,
+    geom_is_identity,
+    inscribed_crop,
+    manual_adjust,
+    params_from_dict,
+    solve_wb_from_patch,
+)
 from engine.analysis import ImageStats, compute_stats
 from engine.device import torch_available
 from engine.pipeline import EnhanceOptions, auto_enhance
@@ -41,6 +51,7 @@ TONE_LOG_KEYS = ("exposure_ev", "shadow_lift", "highlight_comp", "contrast", "vi
 ADJUST_LOG_KEYS = (
     "exposure_ev", "contrast", "highlights", "shadows", "whites", "blacks",
     "gain_r", "gain_g", "gain_b", "vibrance", "saturation",
+    "sharpen", "grain", "vignette",
 )
 
 
@@ -282,6 +293,92 @@ def main() -> int:
                                    params_from_dict({"exposure": -60, key: 100}))
             assert not np.array_equal(base, out), f"{key} dead under negative exposure"
 
+    def geom_identity() -> None:
+        src = imgs["bright"]
+        before = src.copy()
+        out = apply_geometry(src, GeomParams())
+        assert np.array_equal(out, src), "identity geometry changed pixels"
+        assert out is not src, "identity geometry must still return a new array"
+        assert np.array_equal(src, before), "apply_geometry mutated its input"
+        assert geom_is_identity(geom_from_dict({})), "empty dict is not identity"
+
+    def geom_rot90() -> None:
+        src = imgs["bright"]
+        r1 = apply_geometry(src, GeomParams(rot90=1))
+        assert r1.shape == (W, H, 3), f"rot90=1 shape {r1.shape}"
+        r2 = apply_geometry(src, GeomParams(rot90=2))
+        assert r2.shape == src.shape, f"rot90=2 shape {r2.shape}"
+        four = src
+        for _ in range(4):
+            four = apply_geometry(four, GeomParams(rot90=1))
+        assert np.array_equal(four, src), "4x rot90 is not the identity"
+
+    def geom_straighten() -> None:
+        src = imgs["bright"]
+        out = apply_geometry(src, GeomParams(angle=5.0))
+        assert out.shape[0] < H and out.shape[1] < W, (
+            f"straighten did not auto-crop: {out.shape}"
+        )
+        box = inscribed_crop(W, H, 5.0)
+        assert 0.0 <= box[0] and box[0] + box[2] <= 1.0001, f"inscribed x range {box}"
+        assert 0.0 <= box[1] and box[1] + box[3] <= 1.0001, f"inscribed y range {box}"
+        assert box[2] < 1.0 and box[3] < 1.0, f"inscribed rect not shrunk {box}"
+
+    def geom_crop_rect() -> None:
+        src = imgs["bright"]
+        out = apply_geometry(src, geom_from_dict({"crop": [0.25, 0.25, 0.5, 0.5]}))
+        assert abs(out.shape[1] - W // 2) <= 1, f"crop width {out.shape[1]}"
+        assert abs(out.shape[0] - H // 2) <= 1, f"crop height {out.shape[0]}"
+
+    def geom_from_dict_garbage() -> None:
+        g = geom_from_dict({"rot90": "x", "angle": float("nan"), "crop": [2, -1, 9, "y"]})
+        assert g.rot90 == 0 and g.angle == 0.0, f"garbage not neutralized: {g}"
+        g = geom_from_dict({"rot90": 7, "angle": 999, "crop": [0.0, 0.0, 1.0, 1.0]})
+        assert g.rot90 == 3, f"rot90 not wrapped: {g.rot90}"
+        assert g.angle == 15.0, f"angle not clamped: {g.angle}"
+        assert g.crop is None, f"full-frame crop should collapse to None: {g.crop}"
+
+    def finish_sharpen() -> None:
+        import cv2
+        def acutance(img: np.ndarray) -> float:
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        out, _ = manual_adjust(imgs["dark"], AdjustParams(sharpen=80))
+        assert acutance(out) > acutance(imgs["dark"]) * 1.2, (
+            "sharpen 80 did not raise Laplacian variance by 20%"
+        )
+
+    def finish_grain() -> None:
+        before = compute_stats(imgs["flat"]).noise_sigma
+        out, _ = manual_adjust(imgs["flat"], AdjustParams(grain=60))
+        after = compute_stats(out).noise_sigma
+        assert after > before + 0.005, f"grain 60 sigma {before:.4f} -> {after:.4f}"
+
+    def finish_vignette() -> None:
+        out, _ = manual_adjust(imgs["flat"], AdjustParams(vignette=-100))
+        src = imgs["flat"].astype(np.float64)
+        dst = out.astype(np.float64)
+        corner_drop = src[:20, :20].mean() - dst[:20, :20].mean()
+        cy, cx = H // 2, W // 2
+        center_drop = abs(src[cy - 10:cy + 10, cx - 10:cx + 10].mean()
+                          - dst[cy - 10:cy + 10, cx - 10:cx + 10].mean())
+        assert corner_drop > 20.0, f"vignette -100 corner drop {corner_drop:.1f}"
+        assert center_drop < 6.0, f"vignette -100 moved the center by {center_drop:.1f}"
+
+    def wb_solve_neutralizes() -> None:
+        gray = _to_uint8(np.full((64, 64, 3), 0.45, dtype=np.float32))
+        cast, _ = manual_adjust(gray, AdjustParams(temp=40, tint=-30))
+        temp, tint = solve_wb_from_patch(cast)
+        assert temp < -15, f"solved temp {temp} should counter a warm cast"
+        fixed, _ = manual_adjust(cast, AdjustParams(temp=temp, tint=tint))
+        means = fixed.reshape(-1, 3).mean(axis=0)
+        spread = float(means.max() - means.min())
+        cast_means = cast.reshape(-1, 3).mean(axis=0)
+        cast_spread = float(cast_means.max() - cast_means.min())
+        assert spread < cast_spread * 0.35 and spread < 6.0, (
+            f"solve did not neutralize: spread {cast_spread:.1f} -> {spread:.1f}"
+        )
+
     steps: list[tuple[str, Callable[[], None]]] = [
         ("stats: dark noisy", lambda: check_stats("dark")),
         ("stats: bright", lambda: check_stats("bright")),
@@ -305,6 +402,15 @@ def main() -> int:
         ("adjust: LUT monotone at slider extremes", adjust_monotone_lut),
         ("adjust: no black/white endpoint crush", adjust_no_endpoint_crush),
         ("adjust: whites/highlights live at low EV", adjust_live_under_neg_exposure),
+        ("geom: identity == exact no-op", geom_identity),
+        ("geom: rot90 shapes + 4x round trip", geom_rot90),
+        ("geom: straighten auto-crops inscribed", geom_straighten),
+        ("geom: crop rect dims", geom_crop_rect),
+        ("geom: from_dict clamps garbage", geom_from_dict_garbage),
+        ("finish: sharpen raises acutance", finish_sharpen),
+        ("finish: grain raises noise sigma", finish_grain),
+        ("finish: vignette darkens corners only", finish_vignette),
+        ("wb: eyedrop solve neutralizes a cast", wb_solve_neutralizes),
     ]
 
     results = run_steps(steps)

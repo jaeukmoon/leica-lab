@@ -9,9 +9,15 @@ Three core features:
 2. **Preset (tone transfer)**: user uploads reference photo(s) with a desired look → fit a reusable
    preset → apply to a batch with a strength slider, consistent look across the batch.
 3. **Manual adjust**: Lightroom-style basic panel per photo — exposure / contrast / highlights /
-   shadows / whites / blacks / temp / tint / vibrance / saturation sliders with live preview.
-   Non-destructive within itself: sliders are ABSOLUTE values on a snapshotted base
-   (re-adjusting never compounds); an enhance/preset job resets the manual state.
+   shadows / whites / blacks / temp / tint / vibrance / saturation sliders plus finishing
+   (sharpen / grain / vignette), geometry (90° rotate / straighten / crop) and a WB eyedropper,
+   all with live preview. Non-destructive within itself: sliders are ABSOLUTE values on a
+   snapshotted base (re-adjusting never compounds); an enhance/preset job resets the manual state.
+4. **Editing workflow**: selection model (checkbox/Shift/Ctrl) so every action can target a
+   subset, star ratings + pick/reject culling with filters, per-photo delete, lightbox with
+   keyboard navigation / hold-`\` compare / wheel zoom+pan / histogram + clipping warning,
+   settings copy-paste + batch sync, and an export dialog (quality / long-edge resize /
+   per-photo Leica frame).
 
 Target machines: Windows (GTX 1080 Ti, CUDA) and macOS (M-series, MPS). Python 3.11. Device auto-detect.
 
@@ -46,8 +52,9 @@ leica-lab/
   web/
     index.html  app.js  style.css   # single page, no build step, no CDN
   presets/                # saved presets: <id>.json (+ <id>_thumb.jpg)
-  data/                   # runtime: uploads/<id>.jpg, outputs/<id>.jpg, thumbs/,
-                          #          adjust/<id>{.json,_base.jpg,_preview.jpg} (gitignored)
+  data/                   # runtime: uploads/<id>.jpg, outputs/<id>.jpg, thumbs/, meta.json,
+                          #          adjust/<id>{.json,_base.jpg,_preview.jpg,_origprev.jpg,
+                          #          _origgeom.jpg} (gitignored)
   tests/
     smoke.py              # e2e smoke on synthetic images (NOT pytest-named, plain script)
 ```
@@ -137,8 +144,23 @@ class AdjustParams:          # UI units [-100, 100] each; 0 disables a control
     tint: float = 0.0        # G gain in linear light (+-0.20); + is magenta
     vibrance: float = 0.0    # sat-weighted S change, skin-hue protected (1/3)
     saturation: float = 0.0  # uniform S multiplier (-100 = grayscale, +100 = x1.6)
+    sharpen: float = 0.0     # [0,100] unsharp mask on L (100 -> +120% residual)
+    grain: float = 0.0       # [0,100] gaussian film grain on L (fixed seed)
+    vignette: float = 0.0    # +-100 -> corner L x (1 +- 0.35), smoothstep falloff
 
 def params_from_dict(raw: dict) -> AdjustParams   # unknown keys ignored, values clamped
+
+@dataclass
+class GeomParams:            # geometry pass, applied BEFORE the color pipeline
+    rot90: int = 0           # clockwise quarter turns 0..3
+    angle: float = 0.0       # straighten [-15, 15] deg, + = clockwise
+    crop: tuple | None = None  # normalized (x, y, w, h) on the rotated canvas
+
+def geom_from_dict(raw: dict | None) -> GeomParams  # validated/clamped; full frame -> None
+def geom_is_identity(g: GeomParams) -> bool
+def inscribed_crop(w: int, h: int, angle_deg: float) -> tuple  # largest inner rect
+def apply_geometry(img: np.ndarray, g: GeomParams) -> np.ndarray
+def solve_wb_from_patch(bgr_patch: np.ndarray) -> tuple[float, float]  # WB eyedropper
 def manual_adjust(img: np.ndarray, params: AdjustParams) -> tuple[np.ndarray, dict]
 ```
 - Processing order mirrors the auto pipeline: temp/tint in LINEAR light (wb.py's
@@ -163,7 +185,14 @@ def manual_adjust(img: np.ndarray, params: AdjustParams) -> tuple[np.ndarray, di
   else the original) taken on FIRST preview/apply. Sliders are absolute values on
   this base, so re-adjusting replaces instead of compounding.
 - `data/adjust/<id>_preview.jpg` — base downscaled to max side 1024 for live preview.
-- `data/adjust/<id>.json` — last APPLIED slider values (restores the panel on reopen).
+- `data/adjust/<id>.json` — last APPLIED state (restores the panel on reopen):
+  `{"params": {...sliders}, "geom": {rot90, angle, crop} | null}` (legacy flat
+  color-param files are still readable).
+- `data/adjust/<id>_origprev.jpg` — 1024px preview of the ORIGINAL, for the
+  geometry-aligned before side while a crop is pending.
+- `data/adjust/<id>_origgeom.jpg` — full-res ORIGINAL with the saved geometry,
+  cached (mtime-validated against the json): the lightbox before side must stay
+  pixel-aligned with a cropped/rotated after side.
 - `jobs.clear_adjust(id)` deletes all three after an enhance/preset job writes a new
   output for the image: auto edits reset manual edits (manual fine-tune is last).
   Preset jobs chain on `<id>_base.jpg` when it exists (the output is then a manual
@@ -348,13 +377,17 @@ each finished image increments `done` so the UI can poll progress.
 | GET  | `/api/presets` | — | `[{id, name, created, thumb}]` |
 | DELETE | `/api/preset/{id}` | — | `{ok: true}` |
 | POST | `/api/preset/apply` | `{ids: [...], preset_id, strength}` | `{job_id}` — chains on the enhanced output when one exists (자동 보정 → 프리셋), else the original |
-| GET  | `/api/adjust/{id}` | — | `{params: {...} \| null}` — last applied slider values |
-| POST | `/api/adjust/preview` | `{id, params}` | `image/jpeg` bytes — params rendered on the 1024px preview base (synchronous, for live sliders) |
-| POST | `/api/adjust/apply` | `{id, params}` | `{ok, out_url, log}` — full-res render of base+params → outputs/<id>.jpg (thumb + framed cache refreshed), params persisted |
+| GET  | `/api/adjust/{id}` | — | `{params: {...} \| null, geom: {...} \| null}` — last applied state |
+| POST | `/api/adjust/preview` | `{id, params, geom, source}` | `image/jpeg` bytes — geometry + params rendered on the 1024px preview base (synchronous, for live sliders); `source: "orig"` renders the ORIGINAL preview with geometry only (before side while a crop is pending) |
+| POST | `/api/adjust/apply` | `{id, params, geom}` | `{ok, out_url, log}` — full-res render of geometry+params on the base → outputs/<id>.jpg (thumb + framed cache refreshed), state persisted |
+| POST | `/api/adjust/wb_sample` | `{id, x, y, geom}` | `{temp, tint}` — WB eyedropper: sliders that neutralize the clicked point (normalized coords on the geometry-applied preview) |
+| POST | `/api/image/{id}/meta` | `{rating?, flag?, frame?}` | merged entry — rating 0..5, flag ""\|"pick"\|"reject" (invalid flags ignored), per-photo frame bool; persisted in data/meta.json |
+| DELETE | `/api/image/{id}` | — | `{ok: true}` — removes upload + output + thumbs + frame cache + adjust state + index/meta entries |
+| GET  | `/api/exif/{id}` | — | ExifDisplay dict (camera/lens/focal/aperture/shutter/iso/dt, all optional) |
 | GET  | `/api/job/{job_id}` | — | Job as JSON |
-| GET  | `/api/image/{id}` | `?v=orig\|out\|thumb\|out_thumb` | image file |
+| GET  | `/api/image/{id}` | `?v=orig\|out\|thumb\|out_thumb\|framed\|orig_geom` | image file (`orig_geom` = original with the saved geometry, cached) |
 | GET  | `/api/download` | `?ids=a,b,c` | zip of outputs (fall back to original if no output); zip is built on disk, not in RAM |
-| POST | `/api/download` | `{ids, frame}` | same zip — POST body avoids the ~16 KB GET request-line limit for large batches |
+| POST | `/api/download` | `{ids, frame}` or `{items: [{id, frame}], quality, max_side}` | same zip — POST body avoids the ~16 KB GET request-line limit; `items` gives per-photo frame choice, `quality`/`max_side` re-encode members (EXIF preserved) |
 | GET  | `/` | — | web/index.html (StaticFiles mount for /static → web/) |
 
 CORS not needed (same origin). Port **8791**. Errors → JSON `{detail}` with proper status codes.
@@ -362,18 +395,40 @@ CORS not needed (same origin). Port **8791**. Errors → JSON `{detail}` with pr
 ## web/ — frontend (vanilla, no CDN, dark theme)
 
 Single page, Korean UI labels:
-- Header: app title, buttons **[사진 추가]**, **[자동 보정]**, preset dropdown + **[프리셋 적용]**,
-  strength slider (0–100%), **[전체 다운로드]**.
+- Header: brand, global frame default checkbox, **[다운로드]** (opens the export dialog).
+- Toolbar: **[사진 추가]**, **[자동 보정]** + per-stage checkboxes (톤/WB/노이즈/피부) + its own
+  강도 slider (options map 1:1 to `EnhanceOptions`; skin stages get strength × 0.5), preset
+  dropdown + **[프리셋 적용]** + **[프리셋 관리]** + a separate preset 강도 slider.
+- Selection bar: **[전체 선택]/[선택 해제]**, count, **[선택 삭제]**, **[보정 동기화]** (applies the
+  copied adjust state to the selection via sequential `/api/adjust/apply`), flag filter
+  (전체/픽만/제외 숨김/제외만) + min-rating filter. Batch actions target the selection when one
+  exists, else everything passing the filter.
 - Drag-and-drop anywhere → upload; grid of cards (thumb, filename, status badge:
-  대기/처리중/완료). Progress bar during jobs (poll `/api/job/` every 700 ms).
-- Click a card → lightbox with a draggable **before/after slider** (two stacked `<img>`,
-  clip-path on the top one; drag handle). Esc closes. Shows the edit log (small, collapsible).
-- Lightbox right side: **수동 보정 panel** — Light (노출/대비/하이라이트/섀도우/흰색 계열/검정 계열)
-  and Color (색온도/색조/생동감/채도) sliders, each −100..100. Slider input → debounced (150 ms)
-  `POST /api/adjust/preview` → blob into the after image (stale responses dropped by sequence
-  number). **[초기화]** zeroes the sliders; **[적용]** runs the full-res apply and updates the
-  card/thumb. Values restore from `GET /api/adjust/{id}` on reopen; a finished enhance/preset
-  job resets the panel (server cleared the state).
+  대기/처리중/완료, star/flag/frame sub-row, hover checkbox + delete). Click opens the lightbox;
+  Ctrl+click toggles selection, Shift+click range-selects. Progress bar during jobs
+  (poll `/api/job/` every 700 ms).
+- Lightbox: **before/after slider** (two stacked `<img>`, clip-path on the top one; drag
+  handle), EXIF line, prev/next, star + P/X buttons, WB 스포이드, 클리핑 overlay toggle,
+  자르기 (crop mode), wheel zoom + drag pan (compare collapses to after-only while zoomed),
+  double-click 100%, histogram canvas with clip indicators. Esc closes. Shows the edit log
+  (small, collapsible).
+- Keyboard: ←/→ nav · `\` hold shows the original · 0–5 rating · P/X/U flags · J clipping ·
+  C crop · W eyedropper · Delete removes the photo · Ctrl+Z / Ctrl+Shift+Z (or Ctrl+Y)
+  session undo/redo of the adjust state · Ctrl+A selects all (grid).
+- Crop mode: aspect presets (자유/원본/1:1/3:2/2:3/4:5/16:9/9:16), ↺/↻ 90°, straighten slider
+  ±15° with rule-of-thirds grid; the default box is the largest inscribed rect for the angle
+  (JS mirror of `inscribed_crop`); [완료] stores the geometry into the adjust state — the
+  full-res render still happens on [적용].
+- Lightbox right side: **수동 보정 panel** — Light (노출/대비/하이라이트/섀도우/흰색 계열/검정 계열),
+  Color (색온도/색조/생동감/채도) and Finish (샤픈/그레인/비네트) sliders. Slider input →
+  debounced (150 ms) `POST /api/adjust/preview` → blob into the after image (stale responses
+  dropped by sequence number). The before side follows the geometry (`orig_geom`, or a
+  `source: "orig"` preview while a crop is pending). **[복사]/[붙여넣기]** move the whole state
+  between photos; **[초기화]** zeroes everything; **[적용]** runs the full-res apply and updates
+  the card/thumb. State restores from `GET /api/adjust/{id}` on reopen; a finished
+  enhance/preset job resets the panel (server cleared the state).
+- Export dialog: target (selection/all-filtered), quality, long-edge resize, frame mode
+  (없음/전체 적용/사진별 설정 — per-photo flag from the lightbox 라이카 액자 checkbox, stored in meta).
 - Preset manager modal: pick reference images (separate small uploader), name, [만들기];
   list existing presets with thumb + delete.
 - Keep it minimal & clean: system font stack, ~14px base, accent #d0a24f (Leica-ish brass).
@@ -411,3 +466,8 @@ macOS plain `pip install torch`. Engine works without torch (classical denoise f
    extremes with no endpoint crush (shadows −100 keeps blacks distinct, highlights +100
    keeps whites distinct) and whites/highlights stay live under negative exposure;
    log keys present + JSON-serializable.
+6. geometry + finishing + eyedropper: identity geometry is an exact no-op; rot90 swaps dims
+   and 4× rot90 round-trips; a fine angle auto-crops to the inscribed rect; crop rect dims
+   match; geom_from_dict neutralizes garbage; sharpen raises Laplacian variance; grain raises
+   the noise-sigma estimate; vignette −100 darkens corners but not the center;
+   solve_wb_from_patch neutralizes a synthetic warm cast.
