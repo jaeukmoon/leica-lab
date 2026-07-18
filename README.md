@@ -5,6 +5,9 @@ Personal AI photo retouching web app for Leica M JPGs. Local-only (FastAPI + van
 - **Auto enhance**: exposure / contrast / highlights / shadows / white balance / low-light denoise
   (SCUNet) / skin tone unification / skin smoothing — one click, batch. Preserves Leica color character.
 - **Presets**: fit a reusable tone preset from reference photos, batch-apply with a strength slider.
+- **Built-in looks**: film stocks (Portra 400, Kodak Gold 200, Fuji Pro 400H, CineStill 800T,
+  Tri-X 400) and photographer styles (Cartier-Bresson, Ansel Adams, Moriyama, Saul Leiter,
+  Eggleston) in the preset dropdown, with the same strength slider and 자동 보정 → 필터 chaining.
 - **Manual adjust**: Lightroom-style basic panel per photo — exposure / contrast / highlights /
   shadows / whites / blacks / temp / tint / vibrance / saturation + finishing (sharpen / grain /
   vignette) sliders with live preview, WB eyedropper, and crop / 90° rotate / straighten.

@@ -40,6 +40,7 @@ from engine.adjust import (
     solve_wb_from_patch,
 )
 from engine.analysis import ImageStats, compute_stats
+from engine.looks import LOOKS, apply_look, is_look_id, list_looks
 from engine.device import torch_available
 from engine.pipeline import EnhanceOptions, auto_enhance
 from engine.preset import apply_preset, fit_preset, load_presets, save_preset
@@ -379,6 +380,48 @@ def main() -> int:
             f"solve did not neutralize: spread {cast_spread:.1f} -> {spread:.1f}"
         )
 
+    def looks_registry() -> None:
+        assert "portra400" in LOOKS, "portra400 missing"
+        assert len(LOOKS) >= 10, f"expected >=10 looks, got {len(LOOKS)}"
+        entries = list_looks()
+        assert all(e["builtin"] and e["id"].startswith("look_") for e in entries)
+        assert is_look_id("look_portra400") and not is_look_id("look_nope")
+        json.dumps(entries)
+
+    def looks_all_finite() -> None:
+        src = imgs["bright"]
+        for key in LOOKS:
+            out, log = apply_look(src, key, 1.0)
+            assert out.dtype == np.uint8 and out.shape == src.shape, key
+            assert np.isfinite(out.astype(np.float32)).all(), f"NaN/inf in {key}"
+            json.dumps(log)
+
+    def looks_strength0() -> None:
+        out, _ = apply_look(imgs["bright"], "look_portra400", 0.0)
+        diff = int(np.abs(out.astype(np.int16) - imgs["bright"].astype(np.int16)).max())
+        assert diff <= 2, f"strength 0 is not identity: max diff {diff}"
+
+    def looks_portra_warms() -> None:
+        out, _ = apply_look(imgs["bright"], "look_portra400", 1.0)
+        src = imgs["bright"].astype(np.float64)
+        dst = out.astype(np.float64)
+        gap_src = src[:, :, 2].mean() - src[:, :, 0].mean()   # R - B
+        gap_dst = dst[:, :, 2].mean() - dst[:, :, 0].mean()
+        assert gap_dst > gap_src, f"portra did not warm: R-B {gap_src:.2f} -> {gap_dst:.2f}"
+
+    def looks_bw_and_red_filter() -> None:
+        out, _ = apply_look(imgs["bright"], "look_trix400", 1.0)
+        sat = compute_stats(out).mean_sat
+        assert sat < 0.03, f"tri-x not grayscale (mean_sat={sat:.4f})"
+        # Ansel's red-filter mix must render blue darker than green.
+        half = np.zeros((64, 128, 3), dtype=np.uint8)
+        half[:, :64, 1] = 200   # left: green
+        half[:, 64:, 0] = 200   # right: blue
+        ansel, _ = apply_look(half, "look_anseladams", 1.0)
+        g_luma = float(ansel[:, :64].mean())
+        b_luma = float(ansel[:, 64:].mean())
+        assert b_luma < g_luma, f"red filter: blue {b_luma:.1f} !< green {g_luma:.1f}"
+
     steps: list[tuple[str, Callable[[], None]]] = [
         ("stats: dark noisy", lambda: check_stats("dark")),
         ("stats: bright", lambda: check_stats("bright")),
@@ -411,6 +454,11 @@ def main() -> int:
         ("finish: grain raises noise sigma", finish_grain),
         ("finish: vignette darkens corners only", finish_vignette),
         ("wb: eyedrop solve neutralizes a cast", wb_solve_neutralizes),
+        ("looks: registry + ids", looks_registry),
+        ("looks: all 10 render finite", looks_all_finite),
+        ("looks: strength 0 == identity", looks_strength0),
+        ("looks: portra 400 warms R-B", looks_portra_warms),
+        ("looks: tri-x grayscale + ansel red filter", looks_bw_and_red_filter),
     ]
 
     results = run_steps(steps)

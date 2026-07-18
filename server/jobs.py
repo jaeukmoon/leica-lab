@@ -181,21 +181,28 @@ def _run_preset(
             logger.exception("preset job %s: engine import failed", job_id)
             store.fail(job_id, f"engine unavailable: {exc}")
             return
+        is_look = preset.get("kind") == "look"
+        if is_look:
+            from engine import looks  # lazy, like the pipeline import above
         for image_id in ids:
             try:
                 img, src = _load_chain_source(image_id)
-                out = apply_preset_to_image(img, preset, strength)
+                if is_look:
+                    out, log = looks.apply_look(img, str(preset.get("id", "")), strength)
+                else:
+                    out = apply_preset_to_image(img, preset, strength)
+                    log = {
+                        "preset_id": str(preset.get("id", "")),
+                        "preset_name": str(preset.get("name", "")),
+                        "strength": float(strength),
+                    }
                 with ADJUST_LOCK:
                     write_output(image_id, out, src)
                     clear_adjust(image_id)
                 store.add_result(job_id, {
                     "id": image_id,
                     "out_url": f"/api/image/{image_id}?v=out",
-                    "log": {
-                        "preset_id": str(preset.get("id", "")),
-                        "preset_name": str(preset.get("name", "")),
-                        "strength": float(strength),
-                    },
+                    "log": _json_safe(log),
                 })
             except Exception as exc:  # one bad image must not abort the batch
                 logger.exception("preset job %s: image %s failed", job_id, image_id)

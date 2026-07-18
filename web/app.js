@@ -1574,19 +1574,31 @@
     ph.value = '';
     ph.textContent = '프리셋 선택';
     el.presetSelect.appendChild(ph);
-    for (const p of state.presets) {
-      const o = document.createElement('option');
-      o.value = p.id;
-      o.textContent = p.name;
-      el.presetSelect.appendChild(o);
+    const groups = [
+      ['내장 필터', state.presets.filter((p) => p.builtin)],
+      ['내 프리셋', state.presets.filter((p) => !p.builtin)],
+    ];
+    for (const [label, list] of groups) {
+      if (!list.length) continue;
+      const og = document.createElement('optgroup');
+      og.label = label;
+      for (const p of list) {
+        const o = document.createElement('option');
+        o.value = p.id;
+        o.textContent = p.name;
+        og.appendChild(o);
+      }
+      el.presetSelect.appendChild(og);
     }
     if (state.presets.some((p) => p.id === cur)) el.presetSelect.value = cur;
   }
 
   function renderPmList() {
+    // Built-in looks are fixed recipes — not editable, so not listed here.
+    const mine = state.presets.filter((p) => !p.builtin);
     el.pmList.textContent = '';
-    el.pmListEmpty.classList.toggle('hidden', state.presets.length > 0);
-    for (const p of state.presets) {
+    el.pmListEmpty.classList.toggle('hidden', mine.length > 0);
+    for (const p of mine) {
       const li = document.createElement('li');
       const img = document.createElement('img');
       if (p.thumb) img.src = p.thumb;

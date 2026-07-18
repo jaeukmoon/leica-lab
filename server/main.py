@@ -590,6 +590,13 @@ def preset_create(req: PresetCreateRequest) -> dict[str, Any]:
 
 @app.get("/api/presets")
 def presets_list() -> list[dict[str, Any]]:
+    """User presets plus the built-in looks (film/photographer recipes)."""
+    builtin: list[dict[str, Any]] = []
+    try:
+        from engine import looks  # lazy
+        builtin = looks.list_looks()
+    except Exception:
+        logger.exception("built-in looks unavailable")
     items: list[dict[str, Any]] = []
     for path in PRESETS_DIR.glob("*.json"):
         try:
@@ -608,7 +615,7 @@ def presets_list() -> list[dict[str, Any]]:
             "thumb": f"/api/preset/{preset_id}/thumb" if thumb_file.exists() else None,
         })
     items.sort(key=lambda d: str(d["created"]))
-    return items
+    return builtin + items
 
 
 @app.get("/api/preset/{preset_id}/thumb")
@@ -634,7 +641,18 @@ def preset_delete(preset_id: str) -> dict[str, bool]:
 @app.post("/api/preset/apply")
 def preset_apply(req: PresetApplyRequest) -> dict[str, str]:
     ids = _require_uploads(req.ids)
-    preset = _load_preset(req.preset_id)
+    if req.preset_id.startswith("look_"):
+        try:
+            from engine import looks  # lazy
+        except Exception as exc:
+            raise HTTPException(status_code=500,
+                                detail=f"engine unavailable: {exc}") from exc
+        if not looks.is_look_id(req.preset_id):
+            raise HTTPException(status_code=404,
+                                detail=f"look not found: {req.preset_id}")
+        preset: dict[str, Any] = {"kind": "look", "id": req.preset_id}
+    else:
+        preset = _load_preset(req.preset_id)
     job = jobs.submit_preset(store, ids, preset, req.strength)
     return {"job_id": job.id}
 

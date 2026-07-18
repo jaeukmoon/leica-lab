@@ -8,6 +8,10 @@ Three core features:
    luminance-first edits, gentle chroma, never full histogram equalization, no hue rotation except WB.
 2. **Preset (tone transfer)**: user uploads reference photo(s) with a desired look → fit a reusable
    preset → apply to a batch with a strength slider, consistent look across the batch.
+   Plus **built-in looks** (engine/looks.py): fixed film/photographer recipes (Portra 400,
+   Kodak Gold 200, Fuji Pro 400H, CineStill 800T, Tri-X 400, Cartier-Bresson, Ansel Adams,
+   Moriyama, Saul Leiter, Eggleston) listed in the same preset dropdown and applied through
+   the same job pipeline.
 3. **Manual adjust**: Lightroom-style basic panel per photo — exposure / contrast / highlights /
    shadows / whites / blacks / temp / tint / vibrance / saturation sliders plus finishing
    (sharpen / grain / vignette), geometry (90° rotate / straighten / crop) and a WB eyedropper,
@@ -45,6 +49,7 @@ leica-lab/
     face.py               # face detection + landmarks + skin mask (mediapipe, YuNet fallback)
     skin.py               # skin smoothing (frequency separation) + skin tone unify
     preset.py             # preset fit from references + apply with strength
+    looks.py              # built-in looks: film stocks + photographer styles
     pipeline.py           # orchestration: auto_enhance(), apply_preset()
   models/
     download.py           # fetch model weights (SCUNet .pth, YuNet .onnx) with size check
@@ -295,6 +300,30 @@ Apply (all strength-blended, monotone-safe):
    so hues absent from refs are barely touched).
 4. Skin-hue protection: pixels in skin range receive ≤ 50% of the chroma adjustments.
 
+## engine/looks.py — built-in looks (film / photographer)
+
+Fixed parametric recipes, unlike the adaptive statistics presets: each look is
+a tone curve on L of Lab (PCHIP over hand-tuned control points), split-tone
+Lab a/b casts (shadows/mids/highlights tents on the curved L), global +
+per-hue-band saturation (7 band centers, smooth wrap interpolation, skin-hue
+pixels get 1/3 of the change), optional B&W channel mix (Ansel = red-filter
+mix that darkens skies), and grain/vignette reusing adjust.py's finishing
+stage. `strength` crossfades the full recipe with the input.
+
+```python
+LOOKS: dict[str, dict]                     # registry: 5 films + 5 photographers
+def list_looks() -> list[dict]             # preset-list entries, id "look_<key>", builtin: true
+def is_look_id(preset_id: str) -> bool
+def apply_look(img: np.ndarray, look_id: str, strength: float = 1.0
+               ) -> tuple[np.ndarray, dict]
+```
+
+Wire-up: `GET /api/presets` prepends `list_looks()`; `POST /api/preset/apply`
+routes `look_*` ids to a `{"kind": "look"}` pseudo-preset which
+`jobs._run_preset` dispatches to `apply_look` (same chaining/reset semantics
+as user presets). The UI shows looks under an **내장 필터** optgroup and hides
+them from the preset manager (fixed recipes, not deletable).
+
 ## engine/frame.py — "Leica frame" export
 
 Instagram-style Leica watermark frame: photo with a white border and a bottom info bar showing
@@ -374,9 +403,9 @@ each finished image increments `done` so the UI can poll progress.
 | GET  | `/api/images` | — | same list + `has_out` (whether an output exists, so the UI restores 완료 state after refresh) |
 | POST | `/api/enhance` | `{ids: [...], options: {...EnhanceOptions}}` | `{job_id}` |
 | POST | `/api/preset/create` | `{name, ref_ids: [...]}` | preset json (refs are previously uploaded ids) |
-| GET  | `/api/presets` | — | `[{id, name, created, thumb}]` |
+| GET  | `/api/presets` | — | built-in looks (`{id: "look_*", builtin: true}`) + user presets `[{id, name, created, thumb}]` |
 | DELETE | `/api/preset/{id}` | — | `{ok: true}` |
-| POST | `/api/preset/apply` | `{ids: [...], preset_id, strength}` | `{job_id}` — chains on the enhanced output when one exists (자동 보정 → 프리셋), else the original |
+| POST | `/api/preset/apply` | `{ids: [...], preset_id, strength}` | `{job_id}` — chains on the enhanced output when one exists (자동 보정 → 프리셋), else the original; `preset_id: "look_*"` applies a built-in look instead (404 if unknown) |
 | GET  | `/api/adjust/{id}` | — | `{params: {...} \| null, geom: {...} \| null}` — last applied state |
 | POST | `/api/adjust/preview` | `{id, params, geom, source}` | `image/jpeg` bytes — geometry + params rendered on the 1024px preview base (synchronous, for live sliders); `source: "orig"` renders the ORIGINAL preview with geometry only (before side while a crop is pending) |
 | POST | `/api/adjust/apply` | `{id, params, geom}` | `{ok, out_url, log}` — full-res render of geometry+params on the base → outputs/<id>.jpg (thumb + framed cache refreshed), state persisted |
@@ -471,3 +500,6 @@ macOS plain `pip install torch`. Engine works without torch (classical denoise f
    match; geom_from_dict neutralizes garbage; sharpen raises Laplacian variance; grain raises
    the noise-sigma estimate; vignette −100 darkens corners but not the center;
    solve_wb_from_patch neutralizes a synthetic warm cast.
+7. looks: registry has ≥10 entries incl. portra400 with valid `look_*` ids; every look
+   renders finite uint8 at strength 1; strength 0 ≈ identity; Portra warms R−B; Tri-X is
+   grayscale; the Ansel red-filter mix renders blue darker than green.
